@@ -11,12 +11,16 @@ Consumers should re-run extraction after upgrading — most releases change the 
 
 ## [Unreleased]
 
+## [0.1.10] — 2026-12-03
+
+Brings extraction up to date with client versions 3464 and 3513, which broke `build` after
+0.1.9, while older clients still decode. Re-extract after upgrading. Most of this release is
+[@Hebilicious](https://github.com/Hebilicious)'s work ([#6](https://github.com/iDevelopThings/bdo-data-extractor/pull/6)) — thank you.
+
 ### Fixed
 
 - Territory records support both the leading-flags and trailing-flag layouts.
-  The trailing-flag layout exposes its unclassified scalar as `unknownTail`
-  and leaves `autonomous` unset. Territory supply keys are exposed in `supplyKeys`.
-
+  The trailing-flag layout leaves `autonomous` unset.
 - `build` runs against client version 3464 (2026-10-07). Both layouts below are detected
   from the data, so older clients still decode.
   - `buffoffset.dbss` keys buffs by `u32` in 12-byte rows, each `buff.dbss` record leads
@@ -34,6 +38,13 @@ Consumers should re-run extraction after upgrading — most releases change the 
 - Quest conditions and Adventure Journal bonuses come from the same record walk.
   The decoder validates quest IDs in file order and reads the counted reward lists,
   including the quest layout with an 11-byte trailer and expanded reward header.
+
+### Added
+
+- Character level rules carry each level's `experience` value (client 3513 and later; older
+  clients store none, so the field is omitted).
+- Territories expose their supply group keys as `supplyKeys` — `extraKey` turns out to be the
+  first of these — and the trailing-flag layout's unclassified scalar as `unknownTail`.
 
 ## [0.1.9] — 2026-08-15
 
@@ -551,7 +562,8 @@ the PAZ archives, the `.bss`/`.dbss` binary tables, the per-item recipe XMLs and
 localization — into JSON (`items.json`, `recipes.json`, and more), plus decoded item icons.
 Distributed via `go install …@latest`.
 
-[Unreleased]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/iDevelopThings/bdo-data-extractor/compare/v0.1.6...v0.1.7
