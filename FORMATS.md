@@ -1094,7 +1094,8 @@ record size that tiles the record area.
 |---:|---|---|---|
 | 0 | u32 | classType | Matches the containing class-group index |
 | 4 | u32 | level | Character level, 0 through 130 |
-| 8 | 28 bytes | reserved | Zero (20 bytes on older clients) |
+| 8 | u64 | experience | In 236-byte records; zero in the earlier form of this layout |
+| 16 | 20 bytes | reserved | Zero; 228-byte records have 20 reserved bytes starting at +8 |
 | 36 | 200 bytes | characterLevelStat | Shared character-stat structure described below (@28 on older clients) |
 
 The 200-byte stat structure is also the complete body of each row in
@@ -1184,62 +1185,53 @@ select `bookKey`, while the high byte selects the presentation field:
 The output uses these localized values for the selected client language and falls
 back to the embedded Korean fields when a translation is absent.
 
-The packed ids join localization table 18 for each page's translated quest name,
-description, giver and objective. They also join the corresponding variable record in
-`quest.dbss`. Journal-page quest records have a stable 128-byte prefix: the packed id
-at +0, twelve zero reserved bytes at +8, and a quest-kind word at +20 whose low byte is
-7. The remaining +24..+127 prefix is retained as unknown data. Every referenced page
-has exactly one record matching that structure.
+The packed page IDs join localization table 18 and the corresponding records in
+`quest.dbss`. The quest record supplies the page's conditions, objective and reward.
 
-`allquestlist.bss` is a PABR array of packed quest ids in the same physical order as
-the variable records in `quest.dbss`. Each quest's condition block ends exactly where
-that quest's record begins, at its packed id. The first quest's block sits between the
-row count and the first record; every later block closes the previous quest's record and
-opens with the previous quest's id. The last record therefore carries no block.
-Condition text is executable client DSL rather than localized prose.
+`allquestlist.bss` supplies the packed IDs in file order. After the four-byte row count,
+each quest starts with its own lead and scripts. The ID follows the objective and category,
+and is echoed before the record trailer.
 
-| Condition block field | Type | Notes |
+| Field | Type | Notes |
 |---|---|---|
-| previousQuestId | u32 | `(questIndex << 16) \| questGroup` of the record the block closes; absent in the first block |
-| unknownHeader | 25 bytes | Fixed condition-block configuration; 20 bytes in the first block |
-| acceptCondition | inline UTF-16 | Prerequisites such as `ClearQuest(...)`, level, class or item checks |
-| completeCondition | inline UTF-16 | Completion expression such as `meet(...)` |
-| unknownObjectivePrefix | variable bytes | 24 bytes or more (16 in the first block); may contain a short counted section |
-| sourceObjective | inline UTF-16 | Korean presentation text for the objective |
-| unknownEnd | u32 | Final scalar; the owning quest's record starts right after it |
+| Lead | 12 bytes | Includes dialog keys |
+| Accept and complete conditions | inline UTF-16 × 2 | Client DSL |
+| Objective prefix | variable bytes | Ends at the objective's length prefix |
+| Source objective | inline UTF-16 | Korean objective text |
+| Category, packed ID | u32 × 2 | ID matches the corresponding entry in `allquestlist.bss` |
+| Configuration | u32 | At +4 relative to the packed ID |
+| Header list | u32 count, then u16 entries | At +8 relative to the ID |
+| Reward header | u32 × 2, then u8 kind | Followed by 10 extra bytes in the layout with an 11-byte trailer |
+| Base and selection rewards | Two counted lists | Each has a u32 count and 178-byte entries |
+| Quest payload | variable bytes | Contains text, icon and configuration data |
+| ID echo | u32 | Repeats the record ID |
+| Trailer | 11 or 13 bytes | The final ID echo identifies the layout |
 
-Condition expressions use semicolon-separated calls, comparisons, `!` negation and
-markers such as `<or>`. Localization table 18 supplies the translated objective text;
-it does not replace the condition DSL.
-
-Quest records contain five fixed-stride base-reward unions. Their family-stat
-sub-block begins at `128 + rewardSlot × 178`, for reward slots 0 through 4. Journal
-pages normally use slot 0; ordinary quests with permanent Family rewards may use a
-later slot. The sub-block is byte-packed; in particular, `inventory` is one byte, so
-the later fields are not four-byte aligned:
+Family-stat rewards have reward type 12. Their stat block begins at byte 103 of each
+reward entry. The first Family-stat reward on a journal page is shown on that page.
+The full bonus list retains each reward's original slot in the base list.
 
 | Relative @ | Type | Field | Notes |
 |---:|---|---|---|
-| 128 | u32 | familyStatType | Selects the populated value field; 16 means no family-stat reward |
-| 132 | f32 | offence | All AP |
-| 136 | f32 | defence | All DP |
-| 140 | f32 | hp | Max HP |
-| 144 | f32 | mp | Max MP |
-| 148 | i32 | stamina | Max Stamina |
-| 152 | i32 | weight | Divide by 10,000 for LT |
-| 156 | u8 | inventory | Inventory slots |
-| 157 | f32 | accuracy | Accuracy |
-| 161 | f32 | evasion | Evasion |
-| 165 | i32 | enhancementChance | Enhancement Chance |
-| 169 | i32 | valksLimit | Additional Enhancement Chance Limit |
-| 173 | i32 | stackLimit | Enhancement Chance Stack Limit |
+| 0 | u32 | familyStatType | Selects the populated value field; 16 means no family-stat reward |
+| 4 | f32 | offence | All AP |
+| 8 | f32 | defence | All DP |
+| 12 | f32 | hp | Max HP |
+| 16 | f32 | mp | Max MP |
+| 20 | i32 | stamina | Max Stamina |
+| 24 | i32 | weight | Divide by 10,000 for LT |
+| 28 | u8 | inventory | Inventory slots |
+| 29 | f32 | accuracy | Accuracy |
+| 33 | f32 | evasion | Evasion |
+| 37 | i32 | enhancementChance | Enhancement Chance |
+| 41 | i32 | valksLimit | Additional Enhancement Chance Limit |
+| 45 | i32 | stackLimit | Enhancement Chance Stack Limit |
 
-The type values are 0 through 11 in the same order as the value fields above. A real
-reward populates only its selected field. Type 16 is the empty/default union. The same
-structural quest subtype covers both bookshelf pages and the separate quests that
-grant permanent Family stats. Reading all five slots therefore captures the complete
-quest-backed source list as well as the bookshelf hierarchy; summing it produces the
-client's permanent Family-stat totals.
+Types 0 through 11 select the value fields in table order. Type 16 denotes an empty
+stat block. Types 12 and 13 are observed in test quests and their values are unidentified.
+
+The [BDO PAZ Browser quest format](https://github.com/iSayZes/BDO-PAZ-Browser/blob/main/docs/file-formats/dbss/quest_dbss.md#layout-2)
+documents the record walk and counted reward lists used to cross-check these boundaries.
 
 ### Life-skill types and progression
 
@@ -1386,30 +1378,28 @@ set, because this palette also contains some processed items.
 
 ## 10. `territoryinfo.bss` — territories
 
-The 14 world territories (Balenos, Serendia, Calpheon, …) in game order. PABR, UTF-16
-string table. Byte-packed but fully regular — the records tile `[8, stPtr)` exactly
-(12×88 + 2×92 bytes):
+Territory rows are byte-packed and end at the PABR UTF-16 string table.
+The position and string fields shift by two bytes in the layout with a trailing flag.
 
-| @ | Type | Field | Notes |
-|---|---|---|---|
-| 0 | u16 | index | sequential 0..13; == localization table 12 id |
-| 2 | u8 | primary | 1 = the nation's direct/primary territory |
-| 3 | u8 | autonomous | 1 = autonomous (Balenos, Serendia) |
-| 4 | f32 vec3 ×3 | markPositions | worldmap territory marks (zeroed = unused) |
-| 40 | u32 | nationKey | hash shared by all territories of a nation |
-| 44 | u32 | nationStrIdx | Korean nation name |
-| 48 | u32 | nameStrIdx | Korean territory name |
-| 52 | u32 | iconLargeIdx | worldmap-mark .dds |
-| 56 | u32 | iconSmallIdx | worldmap-mark .dds |
-| 68 | u32 | crownItemId | territory-conquest crown item (loc-t0 id) |
-| 72 | u32 | armorItemId | conquest armor item |
-| 76 | u32 | hasExtra | 0/1 |
-| 84 | u32 | extraKey | present only when hasExtra == 1 (unidentified) |
+| Leading-flags @ | Trailing-flag @ | Type | Field |
+|---:|---:|---|---|
+| 0 | 0 | u16 | Territory index, also the localization table 12 ID |
+| 2 | variable, final byte | u8 | Primary territory flag |
+| 3 | — | u8 | Autonomous territory flag |
+| 4 | 2 | f32 vec3 ×3 | Territory mark positions |
+| 40 | 38 | u32 | Nation key |
+| 44 | 42 | u32 | Nation string index |
+| 48 | 46 | u32 | Territory name string index |
+| 52 | 50 | u32 | Large map icon string index |
+| 56 | 54 | u32 | Small map icon string index |
+| 60 | 58 | u64 count, then u32 entries | Conquest items, crown followed by armor |
+| variable | variable | u64 count, then u32 entries | Territory supply group keys |
+| variable | variable | u32 | Reserved zero |
+| — | variable | u32 | Unclassified tail scalar |
 
-The interleaved const-2 / zero fields (@60/@64/@80 and the trailing u32) are validated.
-`tables.DecodeTerritories` checks every invariant and the exact tiling, so an incompatible
-layout fails loudly. English names join localization table 12 (field 0 = nation,
-description = territory). Folds into `world.json`.
+The trailing-flag layout ends with the primary flag immediately after the unclassified
+scalar. No autonomous flag is identified in that layout. The decoder checks the
+sequential territory IDs, string references and exact row tiling before selecting a layout.
 
 ---
 

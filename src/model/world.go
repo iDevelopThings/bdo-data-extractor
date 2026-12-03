@@ -372,7 +372,10 @@ type Territory struct {
 	IconSmall   string                  `json:"iconSmall,omitempty"`
 	CrownItemID *models.EntityRef[Item] `json:"crownItemId,omitempty"`
 	ArmorItemID *models.EntityRef[Item] `json:"armorItemId,omitempty"`
-	// ExtraKey is an optional per-territory key present only on Serendia (114)
-	// and Mediah (312); not a region/node/loc id — meaning not yet identified.
+	// ExtraKey is the first territory supply group key, when present.
 	ExtraKey uint32 `json:"extraKey,omitempty"`
+	// SupplyKeys lists the territory supply group keys.
+	SupplyKeys []uint32 `json:"supplyKeys,omitempty"`
+	// UnknownTail is the unclassified scalar preceding the primary flag.
+	UnknownTail uint32 `json:"unknownTail,omitempty"`
 }

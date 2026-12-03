@@ -9,13 +9,6 @@ import (
 	"github.com/idevelopthings/bdo-data-extractor/src/model"
 )
 
-const (
-	journalQuestPrefixSize = 128
-	familyStatBlockSize    = 49
-	questRewardStride      = 178
-	questBaseRewardSlots   = 5
-)
-
 // AdventureJournalRow is one journal group from journalquest.dbss.
 type AdventureJournalRow struct {
 	Key               uint32
@@ -37,21 +30,12 @@ type AdventureJournalBookRow struct {
 	Pages                    []JournalPageQuestRow
 }
 
-// JournalPageQuestUnknowns preserves the unidentified prefix fields used to
-// locate the journal-page quest subtype.
-type JournalPageQuestUnknowns struct {
-	Unknown4       uint32
-	Unknown20      uint32
-	Unknown24To127 [104]byte
-}
-
 // JournalPageQuestRow is the quest identity and permanent family-stat reward
 // needed by the adventure bookshelf.
 type JournalPageQuestRow struct {
-	Group    uint16
-	Index    uint16
-	Bonus    *model.FamilyStatBonus
-	Unknowns JournalPageQuestUnknowns
+	Group uint16
+	Index uint16
+	Bonus *model.FamilyStatBonus
 }
 
 // FamilyStatQuestRow is one permanent family-stat reward and its quest slot.
@@ -75,41 +59,37 @@ type journalGroupIndex struct {
 
 // DecodeAdventureJournals joins the journal bookshelf, the current quest list,
 // and journal-page quest records into ordered books and permanent stat rewards.
-func DecodeAdventureJournals(indexData, journalData, questListData, questData []byte) ([]AdventureJournalRow, []FamilyStatQuestRow, error) {
+func DecodeAdventureJournals(indexData, journalData []byte, conditions map[uint32]QuestConditionRow, rewards []FamilyStatQuestRow) ([]AdventureJournalRow, error) {
 	groups, err := decodeJournalIndex(indexData, len(journalData))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	questIDs, questCount, err := decodeQuestList(questListData)
+	questIDs := make(map[uint32]bool, len(conditions))
+	for id := range conditions {
+		questIDs[id] = true
+	}
+	rows, _, err := decodeJournalBooks(groups, journalData, questIDs)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if len(questData) < 4 || int(bss.U32(questData, 0)) != questCount {
-		return nil, nil, fmt.Errorf("quest: row count does not match allquestlist count %d", questCount)
+	pageBonuses := make(map[uint32]*model.FamilyStatBonus, len(rewards))
+	for i := range rewards {
+		reward := &rewards[i]
+		id := packQuestID(reward.Group, reward.Index)
+		if pageBonuses[id] == nil {
+			pageBonuses[id] = &reward.Bonus
+		}
 	}
-
-	rows, wanted, err := decodeJournalBooks(groups, journalData, questIDs)
-	if err != nil {
-		return nil, nil, err
-	}
-	pages, err := locateJournalQuestPages(questData, wanted)
-	if err != nil {
-		return nil, nil, err
-	}
-	for journalIndex := range rows {
-		for bookIndex := range rows[journalIndex].Books {
-			book := &rows[journalIndex].Books[bookIndex]
-			for pageIndex := range book.Pages {
-				id := packQuestID(book.Pages[pageIndex].Group, book.Pages[pageIndex].Index)
-				book.Pages[pageIndex] = pages[id]
+	for i := range rows {
+		for j := range rows[i].Books {
+			pages := rows[i].Books[j].Pages
+			for k := range pages {
+				page := &pages[k]
+				page.Bonus = pageBonuses[packQuestID(page.Group, page.Index)]
 			}
 		}
 	}
-	bonuses, err := locateFamilyStatQuestRewards(questData, questIDs)
-	if err != nil {
-		return nil, nil, err
-	}
-	return rows, bonuses, nil
+	return rows, nil
 }
 
 func decodeJournalIndex(data []byte, journalSize int) ([]journalGroupIndex, error) {
@@ -147,26 +127,6 @@ func decodeJournalIndex(data []byte, journalSize int) ([]journalGroupIndex, erro
 		return nil, fmt.Errorf("journalquest: index consumed %d of %d bytes", c.Pos(), len(data))
 	}
 	return groups, nil
-}
-
-func decodeQuestList(data []byte) (map[uint32]bool, int, error) {
-	pabr, err := bss.OpenPABR(data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("allquestlist: %w", err)
-	}
-	recordSize, fixed := pabr.RecordSize()
-	if !fixed || recordSize != 4 {
-		return nil, 0, fmt.Errorf("allquestlist: record size %d, want 4", recordSize)
-	}
-	ids := make(map[uint32]bool, pabr.Rows)
-	for row := 0; row < pabr.Rows; row++ {
-		id := bss.U32(data, pabr.RecordsStart+row*recordSize)
-		if id == 0 || ids[id] {
-			return nil, 0, fmt.Errorf("allquestlist: invalid or duplicate quest id %08x", id)
-		}
-		ids[id] = true
-	}
-	return ids, pabr.Rows, nil
 }
 
 func decodeJournalBooks(groups []journalGroupIndex, data []byte, questIDs map[uint32]bool) ([]AdventureJournalRow, map[uint32]bool, error) {
@@ -278,54 +238,6 @@ func decodeJournalBook(data []byte, entry journalBookIndexEntry, groupKey uint32
 	}, questIDs, nil
 }
 
-func locateJournalQuestPages(data []byte, wanted map[uint32]bool) (map[uint32]JournalPageQuestRow, error) {
-	matches := make(map[uint32][]int, len(wanted))
-	minimum := journalQuestPrefixSize + familyStatBlockSize
-	for pos := 4; pos+minimum <= len(data); pos++ {
-		id := bss.U32(data, pos)
-		if !wanted[id] || !bss.AllZero(data[pos+8:pos+20]) || bss.U32(data, pos+20)&0xff != 7 {
-			continue
-		}
-		matches[id] = append(matches[id], pos)
-	}
-	pages := make(map[uint32]JournalPageQuestRow, len(wanted))
-	for id := range wanted {
-		positions := matches[id]
-		if len(positions) != 1 {
-			return nil, fmt.Errorf("quest: journal page %d-%d has %d structural matches", uint16(id), uint16(id>>16), len(positions))
-		}
-		page, err := decodeJournalQuestPage(data, positions[0])
-		if err != nil {
-			return nil, err
-		}
-		pages[id] = page
-	}
-	return pages, nil
-}
-
-func decodeJournalQuestPage(data []byte, start int) (JournalPageQuestRow, error) {
-	c := bss.NewCursor(data, start, start+journalQuestPrefixSize+familyStatBlockSize)
-	id := c.U32()
-	unknown4 := c.U32()
-	if !c.Zero(12) {
-		return JournalPageQuestRow{}, fmt.Errorf("quest: journal page %d-%d has nonzero reserved prefix", uint16(id), uint16(id>>16))
-	}
-	unknown20 := c.U32()
-	unknownBytes := c.Bytes(104)
-	bonus, err := decodeFamilyStatBonus(c)
-	if err != nil {
-		return JournalPageQuestRow{}, fmt.Errorf("quest: journal page %d-%d: %w", uint16(id), uint16(id>>16), err)
-	}
-	if !c.OK() || c.Remaining() != 0 {
-		return JournalPageQuestRow{}, fmt.Errorf("quest: journal page %d-%d did not consume reward prefix", uint16(id), uint16(id>>16))
-	}
-	page := JournalPageQuestRow{Group: uint16(id), Index: uint16(id >> 16), Bonus: bonus}
-	page.Unknowns.Unknown4 = unknown4
-	page.Unknowns.Unknown20 = unknown20
-	copy(page.Unknowns.Unknown24To127[:], unknownBytes)
-	return page, nil
-}
-
 func decodeFamilyStatBonus(c *bss.Cursor) (*model.FamilyStatBonus, error) {
 	statType := model.FamilyStatType(c.U32())
 	offence := c.F32()
@@ -385,41 +297,6 @@ func decodeFamilyStatBonus(c *bss.Cursor) (*model.FamilyStatBonus, error) {
 		bonus.Unit = "LT"
 	}
 	return bonus, nil
-}
-
-func locateFamilyStatQuestRewards(data []byte, questIDs map[uint32]bool) ([]FamilyStatQuestRow, error) {
-	minimum := journalQuestPrefixSize + (questBaseRewardSlots-1)*questRewardStride + familyStatBlockSize
-	rows := make([]FamilyStatQuestRow, 0)
-	seen := make(map[uint32]bool)
-	for pos := 4; pos+minimum <= len(data); pos++ {
-		id := bss.U32(data, pos)
-		if !questIDs[id] || !bss.AllZero(data[pos+8:pos+20]) || bss.U32(data, pos+20)&0xff != 7 {
-			continue
-		}
-		if seen[id] {
-			return nil, fmt.Errorf("quest %d-%d has multiple family-stat records", uint16(id), uint16(id>>16))
-		}
-		seen[id] = true
-		for slot := 0; slot < questBaseRewardSlots; slot++ {
-			rewardPos := pos + journalQuestPrefixSize + slot*questRewardStride
-			statType := model.FamilyStatType(bss.U32(data, rewardPos))
-			if statType > model.FamilyStatTypeStackLimit {
-				continue
-			}
-			c := bss.NewCursor(data, rewardPos, rewardPos+familyStatBlockSize)
-			bonus, err := decodeFamilyStatBonus(c)
-			if err != nil || bonus == nil {
-				continue
-			}
-			rows = append(rows, FamilyStatQuestRow{
-				Group:      uint16(id),
-				Index:      uint16(id >> 16),
-				RewardSlot: uint8(slot),
-				Bonus:      *bonus,
-			})
-		}
-	}
-	return rows, nil
 }
 
 func packQuestID(group, index uint16) uint32 {

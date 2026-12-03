@@ -13,6 +13,10 @@ Consumers should re-run extraction after upgrading — most releases change the 
 
 ### Fixed
 
+- Territory records support both the leading-flags and trailing-flag layouts.
+  The trailing-flag layout exposes its unclassified scalar as `unknownTail`
+  and leaves `autonomous` unset. Territory supply keys are exposed in `supplyKeys`.
+
 - `build` runs against client version 3464 (2026-10-07). Both layouts below are detected
   from the data, so older clients still decode.
   - `buffoffset.dbss` keys buffs by `u32` in 12-byte rows, each `buff.dbss` record leads
@@ -27,14 +31,9 @@ Consumers should re-run extraction after upgrading — most releases change the 
   stage failed with `experience: class 0 level 0 has nonzero reserved character-stat bytes`;
   the item subgroup index widens its key from `u16` to `u32` and adds two bytes before
   each subgroup's item count. Older layouts still decode.
-- `quests.json` gives each quest its own conditions. A quest's condition block (accept and
-  complete DSL, Korean objective) sits immediately before the quest's record in
-  `quest.dbss`, not at the end of it: the first quest's block follows the row count, and
-  every later block closes the previous quest's record and opens with that quest's id.
-  The decoder read the block inside each record, so every quest carried the next quest's
-  conditions; the final quest, read as a placeholder, now has its own. Verified on client
-  3513's bytes; a `quests.json` decoded from client 3464 before this fix shows the same
-  shift, so the layout predates 3513.
+- Quest conditions and Adventure Journal bonuses come from the same record walk.
+  The decoder validates quest IDs in file order and reads the counted reward lists,
+  including the quest layout with an 11-byte trailer and expanded reward header.
 
 ## [0.1.9] — 2026-08-15
 
