@@ -11,6 +11,30 @@ Consumers should re-run extraction after upgrading — most releases change the 
 
 ## [Unreleased]
 
+### Fixed
+
+- Territory records support both the leading-flags and trailing-flag layouts.
+  The trailing-flag layout exposes its unclassified scalar as `unknownTail`
+  and leaves `autonomous` unset. Territory supply keys are exposed in `supplyKeys`.
+
+- `build` runs against client version 3464 (2026-10-07). Both layouts below are detected
+  from the data, so older clients still decode.
+  - `buffoffset.dbss` keys buffs by `u32` in 12-byte rows, each `buff.dbss` record leads
+    with a `u32` index, and `skill.dbss` lists `u32` buff indices. The items stage
+    failed with `buff: offset index has 832 usable rows, want 44683`, and the world and
+    NPC stages failed after it.
+  - `experience.bss` records are 236 bytes: the reserved block after the class and
+    level grew from 20 to 28 bytes. The character progression stage failed with
+    `experience: 1453240 record-area bytes do not tile into 29872-byte class groups`.
+- `build` runs against client version 3513 (2026-11). `experience.bss` stores each
+  level's experience as a `u64` after the class and level, so the character progression
+  stage failed with `experience: class 0 level 0 has nonzero reserved character-stat bytes`;
+  the item subgroup index widens its key from `u16` to `u32` and adds two bytes before
+  each subgroup's item count. Older layouts still decode.
+- Quest conditions and Adventure Journal bonuses come from the same record walk.
+  The decoder validates quest IDs in file order and reads the counted reward lists,
+  including the quest layout with an 11-byte trailer and expanded reward header.
+
 ## [0.1.9] — 2026-08-15
 
 ### ⚠ Breaking (output changed — re-extract)

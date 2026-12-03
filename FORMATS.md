@@ -581,8 +581,10 @@ record's stride, not contiguously.
 Food and elixirs use `ItemTypeSkill` (`itemType = 2`): using one casts a skill that applies buffs.
 The data is a three-table chain (`internal/tables/buffs.go`). A consumable's skill keys
 (`u32[2] @204/@208` in the item row) indexes `skilloffset.dbss` → records in `skill.dbss`, which
-carries the cooldown (`u32 @95`, ms; kept when >0, ≤1e8, %1000==0) and a `u16` buff-index
-list from `@99` (read until a 0, or an index absent from `buff.dbss`). Effects from both
+carries the cooldown (`u32 @95`, ms; kept when >0, ≤1e8, %1000==0) and a buff-index
+list from `@99` (read until a 0, or an index absent from `buff.dbss`). The list's entries
+are `u32` when `buffoffset.dbss` has `u32` keys, as on client 3464, and `u16` on older
+clients. Effects from both
 skill slots are combined in slot order. Each index →
 a `buff.dbss` record. A skill therefore applies several buff records; a module does not
 contain or grant skills. Each buff has one `ModuleType` selecting how its arguments are
@@ -590,15 +592,18 @@ interpreted.
 
 ### `buff.dbss` schema
 
-`buffoffset.dbss` is a PABR index with 10-byte rows `[u16 key, u32 offset, u32 size]`.
-Its 44,295 entries tile `buff.dbss` exactly after the four-byte row count, and every
-index key equals the `Index` at the start of its record. The index supplies the record
-boundaries; fields are then consumed sequentially because inline strings make the
-records variable-length:
+`buffoffset.dbss` is a PABR index with 12-byte rows `[u32 key, u32 offset, u32 size]`;
+on older clients its rows were 10 bytes, `[u16 key, u32 offset, u32 size]`,
+and the decoder tells them apart by whether the declared rows fit at 12 bytes each.
+Its 44,683 entries (44,295 on older clients) tile `buff.dbss` exactly after the
+four-byte row count, and every index key equals the `Index` at the start of its record,
+which has the key's width; a few keys exceed `u16`, such as 4,100,000,000. The index
+supplies the record boundaries; fields are then consumed sequentially because inline
+strings make the records variable-length:
 
 | Type | Field | Notes |
 |---|---|---|
-| u16 | Index | |
+| u32 (u16 on older clients) | Index | |
 | Text | Name | UTF-16 |
 | i16 | Category | |
 | u8 | CategoryLevel | |
@@ -1080,43 +1085,46 @@ is 29 bytes.
 
 `experience.bss` stores generic rules indexed by ClassType and character level. Its
 PABR record area contains 47 counted class groups, one for every stored class slot 0
-through 46. Each group is `[u32 levelCount = 131][131 x 228-byte records]` and covers
-levels 0 through 130.
+through 46. Each group is `[u32 levelCount = 131][131 x 236-byte records]` and covers
+levels 0 through 130. Older clients use 228-byte records whose
+reserved block is 20 bytes, so their stat structure starts at 28; the decoder picks the
+record size that tiles the record area.
 
 | Relative @ | Type | Field | Notes |
 |---:|---|---|---|
 | 0 | u32 | classType | Matches the containing class-group index |
 | 4 | u32 | level | Character level, 0 through 130 |
-| 8 | 20 bytes | reserved | Zero |
-| 28 | 200 bytes | characterLevelStat | Shared character-stat structure described below |
+| 8 | u64 | experience | In 236-byte records; zero in the earlier form of this layout |
+| 16 | 20 bytes | reserved | Zero; 228-byte records have 20 reserved bytes starting at +8 |
+| 36 | 200 bytes | characterLevelStat | Shared character-stat structure described below (@28 on older clients) |
 
 The 200-byte stat structure is also the complete body of each row in
 `hardcorecharacterstatstaticstatus.bss`. After its `PABR` marker it has 47 fixed
 201-byte rows, each keyed by a leading u8 ClassType; all 47 bodies match the level-60
 `experience.bss` stat structure exactly.
-Offsets below are relative to the stat structure, so add 28 for their record offsets:
+Offsets below are relative to the stat structure, so add 36 for their record offsets (28 on older clients):
 
 | Stat @ | Record @ | Type | Field | Notes |
 |---:|---:|---|---|---|
-| 0 | 28 | u32 | reserved | Zero |
-| 4 | 32 | f32 | unknownStat4 | 1 in every row |
-| 8 | 36 | u32 | unknownStat8 | 1 in every row |
-| 12 | 40 | 20 bytes | reserved | Zero |
-| 32 | 60 | f32 | unknownStat32 | 1 in every row |
-| 36 | 64 | 24 bytes | reserved | Zero |
-| 60 | 88 | u32 | unknownStat60 | 0 at level 0, otherwise 5 |
-| 64 | 92 | u32 | unknownStat64 | 0 at level 0, otherwise 5 |
-| 68 | 96 | u32 | unknownStat68 | 0 at level 0, otherwise 5 |
-| 72 | 100 | 8 bytes | reserved | Zero |
-| 80 | 108 | f32 | unknownStat80 | 1 in every row |
-| 84 | 112 | 16 bytes | reserved | Zero |
-| 100 | 128 | u32 | unknownStat100 | 0 at level 0, otherwise 5 |
-| 104 | 132 | u32 | unknownStat104 | 0 at level 0, otherwise 5 |
-| 108 | 136 | u32 | unknownStat108 | 0 at level 0, otherwise 5 |
-| 112 | 140 | f32 | unknownStat112 | 1 in every row |
-| 116 | 144 | f32 | apBonus | 0 below level 60, then 1 |
-| 120 | 148 | f32 | dpBonus | 0 below level 56, then 1 |
-| 124 | 152 | 76 bytes | reserved | Zero |
+| 0 | 36 | u32 | reserved | Zero |
+| 4 | 40 | f32 | unknownStat4 | 1 in every row |
+| 8 | 44 | u32 | unknownStat8 | 1 in every row |
+| 12 | 48 | 20 bytes | reserved | Zero |
+| 32 | 68 | f32 | unknownStat32 | 1 in every row |
+| 36 | 72 | 24 bytes | reserved | Zero |
+| 60 | 96 | u32 | unknownStat60 | 0 at level 0, otherwise 5 |
+| 64 | 100 | u32 | unknownStat64 | 0 at level 0, otherwise 5 |
+| 68 | 104 | u32 | unknownStat68 | 0 at level 0, otherwise 5 |
+| 72 | 108 | 8 bytes | reserved | Zero |
+| 80 | 116 | f32 | unknownStat80 | 1 in every row |
+| 84 | 120 | 16 bytes | reserved | Zero |
+| 100 | 136 | u32 | unknownStat100 | 0 at level 0, otherwise 5 |
+| 104 | 140 | u32 | unknownStat104 | 0 at level 0, otherwise 5 |
+| 108 | 144 | u32 | unknownStat108 | 0 at level 0, otherwise 5 |
+| 112 | 148 | f32 | unknownStat112 | 1 in every row |
+| 116 | 152 | f32 | apBonus | 0 below level 60, then 1 |
+| 120 | 156 | f32 | dpBonus | 0 below level 56, then 1 |
+| 124 | 160 | 76 bytes | reserved | Zero |
 
 The AP and DP fields are the one-time level milestones shown by the client: level 56
 grants 1 DP and level 60 grants 1 AP. Corresponding records for different classes are
@@ -1177,62 +1185,53 @@ select `bookKey`, while the high byte selects the presentation field:
 The output uses these localized values for the selected client language and falls
 back to the embedded Korean fields when a translation is absent.
 
-The packed ids join localization table 18 for each page's translated quest name,
-description, giver and objective. They also join the corresponding variable record in
-`quest.dbss`. Journal-page quest records have a stable 128-byte prefix: the packed id
-at +0, twelve zero reserved bytes at +8, and a quest-kind word at +20 whose low byte is
-7. The remaining +24..+127 prefix is retained as unknown data. Every referenced page
-has exactly one record matching that structure.
+The packed page IDs join localization table 18 and the corresponding records in
+`quest.dbss`. The quest record supplies the page's conditions, objective and reward.
 
-`allquestlist.bss` is a PABR array of packed quest ids in the same physical order as
-the variable records in `quest.dbss`. The condition sub-record near the end of each
-ordinary quest has the following shape. Its self id and the next ordered quest id
-provide structural record boundaries; condition text is executable client DSL rather
-than localized prose.
+`allquestlist.bss` supplies the packed IDs in file order. After the four-byte row count,
+each quest starts with its own lead and scripts. The ID follows the objective and category,
+and is echoed before the record trailer.
 
-| Condition tail field | Type | Notes |
+| Field | Type | Notes |
 |---|---|---|
-| questId | u32 | `(questIndex << 16) \| questGroup`; repeats the owning record id |
-| unknownHeader | 25 bytes | Fixed condition-tail configuration |
-| acceptCondition | inline UTF-16 | Prerequisites such as `ClearQuest(...)`, level, class or item checks |
-| completeCondition | inline UTF-16 | Completion expression such as `meet(...)` |
-| unknownObjectivePrefix | variable bytes | At least 24 bytes; may contain a short counted section |
-| sourceObjective | inline UTF-16 | Korean presentation text for the objective |
-| unknownEnd | u32 | Final scalar; also marks the exact end of the record |
+| Lead | 12 bytes | Includes dialog keys |
+| Accept and complete conditions | inline UTF-16 × 2 | Client DSL |
+| Objective prefix | variable bytes | Ends at the objective's length prefix |
+| Source objective | inline UTF-16 | Korean objective text |
+| Category, packed ID | u32 × 2 | ID matches the corresponding entry in `allquestlist.bss` |
+| Configuration | u32 | At +4 relative to the packed ID |
+| Header list | u32 count, then u16 entries | At +8 relative to the ID |
+| Reward header | u32 × 2, then u8 kind | Followed by 10 extra bytes in the layout with an 11-byte trailer |
+| Base and selection rewards | Two counted lists | Each has a u32 count and 178-byte entries |
+| Quest payload | variable bytes | Contains text, icon and configuration data |
+| ID echo | u32 | Repeats the record ID |
+| Trailer | 11 or 13 bytes | The final ID echo identifies the layout |
 
-Condition expressions use semicolon-separated calls, comparisons, `!` negation and
-markers such as `<or>`. Localization table 18 supplies the translated objective text;
-it does not replace the condition DSL. The final entry in the current quest list is
-an incomplete placeholder and has no condition tail.
-
-Quest records contain five fixed-stride base-reward unions. Their family-stat
-sub-block begins at `128 + rewardSlot × 178`, for reward slots 0 through 4. Journal
-pages normally use slot 0; ordinary quests with permanent Family rewards may use a
-later slot. The sub-block is byte-packed; in particular, `inventory` is one byte, so
-the later fields are not four-byte aligned:
+Family-stat rewards have reward type 12. Their stat block begins at byte 103 of each
+reward entry. The first Family-stat reward on a journal page is shown on that page.
+The full bonus list retains each reward's original slot in the base list.
 
 | Relative @ | Type | Field | Notes |
 |---:|---|---|---|
-| 128 | u32 | familyStatType | Selects the populated value field; 16 means no family-stat reward |
-| 132 | f32 | offence | All AP |
-| 136 | f32 | defence | All DP |
-| 140 | f32 | hp | Max HP |
-| 144 | f32 | mp | Max MP |
-| 148 | i32 | stamina | Max Stamina |
-| 152 | i32 | weight | Divide by 10,000 for LT |
-| 156 | u8 | inventory | Inventory slots |
-| 157 | f32 | accuracy | Accuracy |
-| 161 | f32 | evasion | Evasion |
-| 165 | i32 | enhancementChance | Enhancement Chance |
-| 169 | i32 | valksLimit | Additional Enhancement Chance Limit |
-| 173 | i32 | stackLimit | Enhancement Chance Stack Limit |
+| 0 | u32 | familyStatType | Selects the populated value field; 16 means no family-stat reward |
+| 4 | f32 | offence | All AP |
+| 8 | f32 | defence | All DP |
+| 12 | f32 | hp | Max HP |
+| 16 | f32 | mp | Max MP |
+| 20 | i32 | stamina | Max Stamina |
+| 24 | i32 | weight | Divide by 10,000 for LT |
+| 28 | u8 | inventory | Inventory slots |
+| 29 | f32 | accuracy | Accuracy |
+| 33 | f32 | evasion | Evasion |
+| 37 | i32 | enhancementChance | Enhancement Chance |
+| 41 | i32 | valksLimit | Additional Enhancement Chance Limit |
+| 45 | i32 | stackLimit | Enhancement Chance Stack Limit |
 
-The type values are 0 through 11 in the same order as the value fields above. A real
-reward populates only its selected field. Type 16 is the empty/default union. The same
-structural quest subtype covers both bookshelf pages and the separate quests that
-grant permanent Family stats. Reading all five slots therefore captures the complete
-quest-backed source list as well as the bookshelf hierarchy; summing it produces the
-client's permanent Family-stat totals.
+Types 0 through 11 select the value fields in table order. Type 16 denotes an empty
+stat block. Types 12 and 13 are observed in test quests and their values are unidentified.
+
+The [BDO PAZ Browser quest format](https://github.com/iSayZes/BDO-PAZ-Browser/blob/main/docs/file-formats/dbss/quest_dbss.md#layout-2)
+documents the record walk and counted reward lists used to cross-check these boundaries.
 
 ### Life-skill types and progression
 
@@ -1379,30 +1378,28 @@ set, because this palette also contains some processed items.
 
 ## 10. `territoryinfo.bss` — territories
 
-The 14 world territories (Balenos, Serendia, Calpheon, …) in game order. PABR, UTF-16
-string table. Byte-packed but fully regular — the records tile `[8, stPtr)` exactly
-(12×88 + 2×92 bytes):
+Territory rows are byte-packed and end at the PABR UTF-16 string table.
+The position and string fields shift by two bytes in the layout with a trailing flag.
 
-| @ | Type | Field | Notes |
-|---|---|---|---|
-| 0 | u16 | index | sequential 0..13; == localization table 12 id |
-| 2 | u8 | primary | 1 = the nation's direct/primary territory |
-| 3 | u8 | autonomous | 1 = autonomous (Balenos, Serendia) |
-| 4 | f32 vec3 ×3 | markPositions | worldmap territory marks (zeroed = unused) |
-| 40 | u32 | nationKey | hash shared by all territories of a nation |
-| 44 | u32 | nationStrIdx | Korean nation name |
-| 48 | u32 | nameStrIdx | Korean territory name |
-| 52 | u32 | iconLargeIdx | worldmap-mark .dds |
-| 56 | u32 | iconSmallIdx | worldmap-mark .dds |
-| 68 | u32 | crownItemId | territory-conquest crown item (loc-t0 id) |
-| 72 | u32 | armorItemId | conquest armor item |
-| 76 | u32 | hasExtra | 0/1 |
-| 84 | u32 | extraKey | present only when hasExtra == 1 (unidentified) |
+| Leading-flags @ | Trailing-flag @ | Type | Field |
+|---:|---:|---|---|
+| 0 | 0 | u16 | Territory index, also the localization table 12 ID |
+| 2 | variable, final byte | u8 | Primary territory flag |
+| 3 | — | u8 | Autonomous territory flag |
+| 4 | 2 | f32 vec3 ×3 | Territory mark positions |
+| 40 | 38 | u32 | Nation key |
+| 44 | 42 | u32 | Nation string index |
+| 48 | 46 | u32 | Territory name string index |
+| 52 | 50 | u32 | Large map icon string index |
+| 56 | 54 | u32 | Small map icon string index |
+| 60 | 58 | u64 count, then u32 entries | Conquest items, crown followed by armor |
+| variable | variable | u64 count, then u32 entries | Territory supply group keys |
+| variable | variable | u32 | Reserved zero |
+| — | variable | u32 | Unclassified tail scalar |
 
-The interleaved const-2 / zero fields (@60/@64/@80 and the trailing u32) are validated.
-`tables.DecodeTerritories` checks every invariant and the exact tiling, so an incompatible
-layout fails loudly. English names join localization table 12 (field 0 = nation,
-description = territory). Folds into `world.json`.
+The trailing-flag layout ends with the primary flag immediately after the unclassified
+scalar. No autonomous flag is identified in that layout. The decoder checks the
+sequential territory IDs, string references and exact row tiling before selecting a layout.
 
 ---
 

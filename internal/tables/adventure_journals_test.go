@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
-	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -23,7 +22,11 @@ func TestDecodeAdventureJournals(t *testing.T) {
 		journalQuestFixture(questIDs[3], model.FamilyStatTypeNone, 0),
 	)
 
-	rows, bonuses, err := DecodeAdventureJournals(indexData, journalData, questList, questData)
+	conditions, bonuses, err := DecodeQuests(questList, questData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := DecodeAdventureJournals(indexData, journalData, conditions, bonuses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,19 +56,6 @@ func TestDecodeAdventureJournals(t *testing.T) {
 		if *page.Bonus != *want[i] {
 			t.Fatalf("page %d bonus = %+v, want %+v", i, page.Bonus, want[i])
 		}
-	}
-}
-
-func TestDecodeAdventureJournalsRequiresOneStructuralQuestMatch(t *testing.T) {
-	t.Parallel()
-	id := packQuestID(748, 1)
-	journalData, indexData := journalFixture(t, []uint32{id})
-	questList := questListFixture([]uint32{id})
-	record := journalQuestFixture(id, model.FamilyStatTypeHP, 30)
-	copy(record[8:20], bytes.Repeat([]byte{1}, 12))
-	_, _, err := DecodeAdventureJournals(indexData, journalData, questList, questFixture(record))
-	if err == nil || !strings.Contains(err.Error(), "0 structural matches") {
-		t.Fatalf("error = %v, want missing structural match", err)
 	}
 }
 
@@ -124,38 +114,38 @@ func questFixture(records ...[]byte) []byte {
 }
 
 func journalQuestFixture(id uint32, statType model.FamilyStatType, value float64) []byte {
-	record := make([]byte, journalQuestPrefixSize+(questBaseRewardSlots-1)*questRewardStride+familyStatBlockSize)
-	binary.LittleEndian.PutUint32(record, id)
-	binary.LittleEndian.PutUint32(record[4:], 1)
-	binary.LittleEndian.PutUint32(record[20:], 7)
-	binary.LittleEndian.PutUint32(record[128:], uint32(statType))
+	record := make([]byte, 178)
+	if statType != model.FamilyStatTypeNone {
+		binary.LittleEndian.PutUint32(record, 12)
+	}
+	binary.LittleEndian.PutUint32(record[103:], uint32(statType))
 	switch statType {
 	case model.FamilyStatTypeOffence:
-		binary.LittleEndian.PutUint32(record[132:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[107:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeDefence:
-		binary.LittleEndian.PutUint32(record[136:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[111:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeHP:
-		binary.LittleEndian.PutUint32(record[140:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[115:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeMP:
-		binary.LittleEndian.PutUint32(record[144:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[119:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeStamina:
-		binary.LittleEndian.PutUint32(record[148:], uint32(value))
+		binary.LittleEndian.PutUint32(record[123:], uint32(value))
 	case model.FamilyStatTypeWeight:
-		binary.LittleEndian.PutUint32(record[152:], uint32(value*10_000))
+		binary.LittleEndian.PutUint32(record[127:], uint32(value*10_000))
 	case model.FamilyStatTypeInventory:
-		record[156] = byte(value)
+		record[131] = byte(value)
 	case model.FamilyStatTypeAccuracy:
-		binary.LittleEndian.PutUint32(record[157:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[132:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeEvasion:
-		binary.LittleEndian.PutUint32(record[161:], math.Float32bits(float32(value)))
+		binary.LittleEndian.PutUint32(record[136:], math.Float32bits(float32(value)))
 	case model.FamilyStatTypeEnhancementChance:
-		binary.LittleEndian.PutUint32(record[165:], uint32(value))
+		binary.LittleEndian.PutUint32(record[140:], uint32(value))
 	case model.FamilyStatTypeValksLimit:
-		binary.LittleEndian.PutUint32(record[169:], uint32(value))
+		binary.LittleEndian.PutUint32(record[144:], uint32(value))
 	case model.FamilyStatTypeStackLimit:
-		binary.LittleEndian.PutUint32(record[173:], uint32(value))
+		binary.LittleEndian.PutUint32(record[148:], uint32(value))
 	}
-	return record
+	return questRecordFixture(id, "", "", "", 11, 10, []uint16{2, 3}, record)
 }
 
 func writeUTF16(buf *bytes.Buffer, value string) {

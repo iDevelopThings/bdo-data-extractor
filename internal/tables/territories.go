@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,45 +11,27 @@ import (
 	"github.com/idevelopthings/bdo-data-extractor/src/utils"
 )
 
-// DecodeTerritories reads territoryinfo.bss: the 14 world territories in game
-// order (record index == loc table 12 id). PABR container with a UTF-16 string
-// table; the record region tiles exactly with this byte-packed layout:
-//
-//	u16 index        — sequential 0..N-1
-//	u8  primary      — 1 = the nation's direct/primary territory (직할령, or the
-//	                   sole territory of single-territory nations)
-//	u8  autonomous   — 1 = autonomous territory (자치령: Balenos, Serendia)
-//	[3]vec3 f32      — worldmap territory-mark positions (zeroed slots unused)
-//	u32 nationKey    — hash shared by all territories of the same nation
-//	                   (Balenos/Serendia/Calpheon share the Republic of Calpheon
-//	                   key; the two Edania rows share Alyaelli's)
-//	u32 nationStrIdx — Korean nation name (string table)
-//	u32 nameStrIdx   — Korean territory name
-//	u32 iconLargeIdx — large worldmap-mark .dds path
-//	u32 iconSmallIdx — small worldmap-mark .dds path
-//	u32 const 2
-//	u32 0
-//	u32 crownItemId  — territory-conquest crown item (loc t0: 23381 "Silver Mane
-//	                   Horse Crown" = Balenos …; frozen at Valencia's 23385 for
-//	                   territories without a castle siege)
-//	u32 armorItemId  — conquest armor item (23386 "Silver Mane's Armor" …)
-//	u32 hasExtra     — 0/1: whether the optional key below is present
-//	u32 0
-//	[u32 extraKey]   — only when hasExtra == 1 (Serendia 114, Mediah 312;
-//	                   not a region/node/loc key — meaning unidentified)
-//	u32 0
-//
-// Every structural invariant is checked; a short/reordered record fails loudly
-// rather than yielding garbage after a game patch.
+// DecodeTerritories reads territory marks and conquest data from territoryinfo.bss.
 func DecodeTerritories(data []byte) ([]model.Territory, error) {
 	h, err := bss.OpenPABR(data)
 	if err != nil {
 		return nil, fmt.Errorf("territoryinfo: %w", err)
 	}
-	rows, stPtr := h.Rows, h.StringTablePos
+	legacy, legacyErr := decodeTerritoryRows(data, h.Rows, h.StringTablePos, false)
+	if legacyErr == nil {
+		return legacy, nil
+	}
+	current, currentErr := decodeTerritoryRows(data, h.Rows, h.StringTablePos, true)
+	if currentErr == nil {
+		return current, nil
+	}
+	return nil, fmt.Errorf("territoryinfo: no supported layout: %w", errors.Join(legacyErr, currentErr))
+}
+
+func decodeTerritoryRows(data []byte, rows, stPtr int, flagsAtEnd bool) ([]model.Territory, error) {
 	strs := bss.ReadUTF16StringTable(data, stPtr)
 	str := func(i uint32) (string, error) {
-		if int(i) >= len(strs) {
+		if uint64(i) >= uint64(len(strs)) {
 			return "", fmt.Errorf("territoryinfo: string index %d out of range (%d strings)", i, len(strs))
 		}
 		return strs[i], nil
@@ -58,8 +41,10 @@ func DecodeTerritories(data []byte) ([]model.Territory, error) {
 	out := make([]model.Territory, 0, rows)
 	for i := 0; i < rows; i++ {
 		idx := int(c.U16())
-		primary := c.U8()
-		autonomous := c.U8()
+		var primary, autonomous int
+		if !flagsAtEnd {
+			primary, autonomous = c.U8(), c.U8()
+		}
 		var positions [][3]float64
 		for p := 0; p < 3; p++ {
 			v := [3]float64{c.F32(), c.F32(), c.F32()}
@@ -84,27 +69,30 @@ func DecodeTerritories(data []byte) ([]model.Territory, error) {
 		if err != nil {
 			return nil, err
 		}
-		const2 := c.U32()
-		zero1 := c.U32()
-		crownItem := c.U32()
-		armorItem := c.U32()
-		hasExtra := c.U32()
-		zero2 := c.U32()
-		var extraKey uint32
-		if hasExtra == 1 {
-			extraKey = c.U32()
+		if count := c.U64(); count != 2 {
+			return nil, fmt.Errorf("territoryinfo: record %d has %d conquest items, want 2", i, count)
 		}
-		zero3 := c.U32()
+		crownItem, armorItem := c.U32(), c.U32()
+		supplyCount := c.U64()
+		if supplyCount > uint64(c.Remaining()/4) {
+			return nil, fmt.Errorf("territoryinfo: record %d invalid supply count %d", i, supplyCount)
+		}
+		var supplyKeys []uint32
+		for range supplyCount {
+			supplyKeys = append(supplyKeys, c.U32())
+		}
+		var extraKey, unknownTail uint32
+		if len(supplyKeys) > 0 {
+			extraKey = supplyKeys[0]
+		}
+		reserved := c.U32()
+		if flagsAtEnd {
+			unknownTail = c.U32()
+			primary = c.U8()
+		}
 
-		if !c.OK() {
-			return nil, fmt.Errorf("territoryinfo: record %d truncated", i)
-		}
-		if idx != i {
-			return nil, fmt.Errorf("territoryinfo: record %d has index %d (layout changed?)", i, idx)
-		}
-		if const2 != 2 || zero1 != 0 || zero2 != 0 || zero3 != 0 || hasExtra > 1 {
-			return nil, fmt.Errorf("territoryinfo: record %d const fields moved (c2=%d z=%d,%d,%d has=%d)",
-				i, const2, zero1, zero2, zero3, hasExtra)
+		if !c.OK() || idx != i || reserved != 0 || primary > 1 || autonomous > 1 {
+			return nil, fmt.Errorf("territoryinfo: invalid record %d (id %d, flags %d/%d, reserved %d)", i, idx, primary, autonomous, reserved)
 		}
 
 		out = append(out, model.Territory{
@@ -121,6 +109,8 @@ func DecodeTerritories(data []byte) ([]model.Territory, error) {
 			CrownItemID: model.ItemRef(crownItem),
 			ArmorItemID: model.ItemRef(armorItem),
 			ExtraKey:    extraKey,
+			SupplyKeys:  supplyKeys,
+			UnknownTail: unknownTail,
 		})
 	}
 	if c.Pos() != stPtr {

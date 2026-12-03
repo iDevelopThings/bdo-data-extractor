@@ -2,55 +2,59 @@ package tables
 
 import (
 	"bytes"
-	"encoding/binary"
 	"testing"
 )
 
-func TestDecodeQuestConditions(t *testing.T) {
-	const (
-		first  = uint32(1<<16 | 895)
-		second = uint32(2<<16 | 895)
-	)
-	list := testQuestList(first, second)
-	data := make([]byte, 4)
-	binary.LittleEndian.PutUint32(data, 2)
-	data = append(data, make([]byte, 9)...)
-	data = append(data, testQuestConditionRecord(first, "ClearQuest(4501,3);", "meet(50493,1);", "Ask Hakan;")...)
-	data = append(data, testQuestConditionRecord(second, "getLevel()>56;", "meet(40001,1);", "Talk to Islin;")...)
-
-	got, err := DecodeQuestConditions(list, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[first].AcceptDSL != "ClearQuest(4501,3);" || got[first].CompleteDSL != "meet(50493,1);" {
-		t.Fatalf("first conditions = %+v", got[first])
-	}
-	if got[second].AcceptDSL != "getLevel()>56;" || got[second].CompleteDSL != "meet(40001,1);" {
-		t.Fatalf("second conditions = %+v", got[second])
-	}
-	if got[first].SourceObjective != "Ask Hakan;" || len(got[first].UnknownObjectivePrefix) != 24 || got[first].UnknownEnd != 3 {
-		t.Fatalf("first condition tail = %+v", got[first])
+func TestDecodeQuestLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		trailer, extra int
+	}{{"13-byte trailer", 13, 0}, {"11-byte trailer", 11, 10}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := []uint32{packQuestID(3510, 57), packQuestID(5800, 6)}
+			list := questListFixture(ids)
+			data := questFixture(
+				questRecordFixture(ids[0], "", "meet(1,0);", "", tc.trailer, tc.extra, nil),
+				questRecordFixture(ids[1], "getLifeLevel(3)>10;", "gatheritem(9216,0,2);", "Gather items", tc.trailer, tc.extra, []uint16{2}),
+			)
+			rows, _, err := DecodeQuests(list, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 || rows[ids[0]].CompleteDSL != "meet(1,0);" || rows[ids[0]].SourceObjective != "" ||
+				rows[ids[1]] != (QuestConditionRow{"getLifeLevel(3)>10;", "gatheritem(9216,0,2);", "Gather items"}) {
+				t.Fatalf("conditions = %+v", rows)
+			}
+			if _, _, err := DecodeQuests(list, data[:len(data)-1]); err == nil {
+				t.Fatal("accepted a truncated trailer")
+			}
+		})
 	}
 }
 
-func testQuestList(ids ...uint32) []byte {
-	records := make([]byte, len(ids)*4)
-	for i, id := range ids {
-		binary.LittleEndian.PutUint32(records[i*4:], id)
+func questRecordFixture(id uint32, accept, complete, objective string, trailer, extra int, headerList []uint16, rewards ...[]byte) []byte {
+	var row bytes.Buffer
+	row.Write(make([]byte, 12))
+	writeUTF16(&row, accept)
+	writeUTF16(&row, complete)
+	row.Write(make([]byte, 24))
+	writeUTF16(&row, objective)
+	writeLE(&row, uint32(11))
+	writeLE(&row, id)
+	writeLE(&row, uint32(0))
+	writeLE(&row, uint32(len(headerList)))
+	for _, entry := range headerList {
+		writeLE(&row, entry)
 	}
-	return testPABRWithUTF16Strings(uint32(len(ids)), records)
-}
-
-func testQuestConditionRecord(id uint32, accept, complete, objective string) []byte {
-	var record bytes.Buffer
-	binary.Write(&record, binary.LittleEndian, id)
-	record.Write(make([]byte, 64))
-	binary.Write(&record, binary.LittleEndian, id)
-	record.Write(make([]byte, questConditionHeaderSize))
-	writeUTF16(&record, accept)
-	writeUTF16(&record, complete)
-	record.Write(make([]byte, 24))
-	writeUTF16(&record, objective)
-	binary.Write(&record, binary.LittleEndian, uint32(3))
-	return record.Bytes()
+	row.Write(make([]byte, 8))
+	row.WriteByte(7)
+	row.Write(make([]byte, extra))
+	writeLE(&row, uint32(len(rewards)))
+	for _, entry := range rewards {
+		row.Write(entry)
+	}
+	writeLE(&row, uint32(0))
+	writeLE(&row, id)
+	row.Write(make([]byte, trailer))
+	return row.Bytes()
 }
